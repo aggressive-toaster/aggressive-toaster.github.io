@@ -1,0 +1,692 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piano Tutor</title>
+<style>
+  :root { --bg:#12141a; --panel:#1c1f29; --line:#2c3040; --fg:#e6e8ef; --dim:#8b90a3; --acc:#4ea1ff; --ok:#3ddc84; --bad:#ff5566; --warn:#ffcc44; }
+  * { box-sizing:border-box; }
+  html, body { height:100%; margin:0; }
+  body { background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; display:flex; flex-direction:column; }
+  header { display:flex; flex-wrap:wrap; gap:8px; align-items:center; padding:8px 12px; background:var(--panel); border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0 8px 0 0; }
+  .group { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:0 8px; border-left:1px solid var(--line); }
+  button, select, input[type=text] { background:#262a38; color:var(--fg); border:1px solid var(--line); border-radius:6px; padding:5px 10px; font:inherit; cursor:pointer; }
+  input[type=text] { cursor:text; width:150px; }
+  button:hover:not(:disabled) { border-color:var(--acc); }
+  button:disabled { opacity:.4; cursor:default; }
+  button.primary { background:var(--acc); color:#04121f; border-color:var(--acc); font-weight:600; }
+  button.rec { background:var(--bad); color:#fff; border-color:var(--bad); }
+  label { color:var(--dim); display:flex; gap:6px; align-items:center; white-space:nowrap; }
+  label output { color:var(--fg); min-width:3.2em; }
+  input[type=range] { width:110px; accent-color:var(--acc); }
+  #tune { display:none; flex-wrap:wrap; gap:6px 16px; padding:8px 12px; background:#171a22; border-bottom:1px solid var(--line); }
+  #tune.show { display:flex; }
+  #status { padding:4px 12px; color:var(--dim); min-height:26px; display:flex; gap:12px; align-items:center; }
+  #status progress { width:160px; }
+  #stage { position:relative; flex:1; min-height:240px; }
+  canvas { position:absolute; inset:0; width:100%; height:100%; display:block; }
+  #msg { position:absolute; top:12px; left:50%; transform:translateX(-50%); padding:6px 14px; border-radius:8px; background:rgba(0,0,0,.65); font-size:16px; pointer-events:none; opacity:0; transition:opacity .2s; text-align:center; }
+  #msg.show { opacity:1; }
+  #msg.bad { color:var(--bad); } #msg.ok { color:var(--ok); } #msg.info { color:var(--warn); }
+  #empty { position:absolute; inset:0 0 110px 0; display:flex; align-items:center; justify-content:center; text-align:center; color:var(--dim); padding:20px; pointer-events:none; }
+  footer { display:flex; flex-wrap:wrap; gap:8px 14px; align-items:center; padding:8px 12px; background:var(--panel); border-top:1px solid var(--line); }
+  #seek { flex:1; min-width:120px; }
+  #stats { margin-left:auto; font-variant-numeric:tabular-nums; }
+  #stats b.ok { color:var(--ok); } #stats b.bad { color:var(--bad); }
+  #level { width:90px; height:8px; background:#0b0c10; border:1px solid var(--line); border-radius:4px; position:relative; overflow:hidden; }
+  #level i { position:absolute; left:0; top:0; bottom:0; background:var(--ok); width:0; }
+  #level u { position:absolute; top:0; bottom:0; width:2px; background:var(--warn); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Piano Tutor</h1>
+  <div class="group" style="border:0;padding-left:0">
+    <button id="bRec" class="rec" title="Record music through the microphone and transcribe it">● Listen</button>
+    <button id="bFile" title="Transcribe an audio file">Audio file…</button>
+    <button id="bImport" title="Load a MIDI file">Import MIDI…</button>
+    <button id="bExport" disabled>Export MIDI</button>
+    <input id="fAudio" type="file" accept="audio/*,video/*" hidden>
+    <input id="fMidi" type="file" accept=".mid,.midi,audio/midi" hidden>
+  </div>
+  <div class="group">
+    <input id="name" type="text" placeholder="Song name" value="Untitled">
+    <button id="bSave" disabled>Save</button>
+    <select id="lib"><option value="">Saved songs…</option></select>
+    <button id="bDel" disabled title="Delete the selected saved song">Delete</button>
+  </div>
+  <div class="group">
+    <button id="bUndo" disabled title="Undo note deletion">Undo</button>
+    <button id="bTune" disabled title="Adjust how notes are extracted from the recording">Clean-up ▾</button>
+  </div>
+</header>
+<div id="tune">
+  <label title="Higher = fewer, more confident notes">Note threshold <input id="tFrame" type="range" min="0.1" max="0.9" step="0.05" value="0.4"><output></output></label>
+  <label title="Higher = fewer note starts">Onset threshold <input id="tOnset" type="range" min="0.1" max="0.95" step="0.05" value="0.5"><output></output></label>
+  <label>Min length <input id="tLen" type="range" min="30" max="400" step="10" value="110"><output></output></label>
+  <label title="Limit how many notes may sound at once">Max notes at once <input id="tPoly" type="range" min="1" max="10" step="1" value="4"><output></output></label>
+  <label>Lowest <input id="tLo" type="range" min="21" max="108" step="1" value="36"><output></output></label>
+  <label>Highest <input id="tHi" type="range" min="21" max="108" step="1" value="96"><output></output></label>
+  <label title="When limiting simultaneous notes, keep the highest (melody) instead of the loudest"><input id="tTop" type="checkbox"> Prefer melody (highest)</label>
+  <span style="color:var(--dim)">Changing these re-extracts notes and discards manual deletions.</span>
+</div>
+<div id="status"><span id="statusText">Ready.</span><progress id="prog" max="1" value="0" hidden></progress></div>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div id="empty">Press <b>&nbsp;● Listen&nbsp;</b> and play some music near the microphone,<br>or open an audio / MIDI file. Then practise it with the piano roll.</div>
+  <div id="msg"></div>
+</div>
+<footer>
+  <button id="bPreview" disabled>▶ Preview</button>
+  <button id="bPractice" class="primary" disabled>Practice</button>
+  <button id="bRestart" disabled title="Back to start">⏮</button>
+  <label>Mode <select id="mode"><option value="wait">Wait for me</option><option value="tempo">Keep tempo</option></select></label>
+  <label>Speed <input id="speed" type="range" min="0.25" max="1.5" step="0.05" value="1"><output></output></label>
+  <label>Zoom <input id="zoom" type="range" min="40" max="400" step="10" value="140"></label>
+  <label title="Accept the right note in any octave"><input id="lenient" type="checkbox"> Any octave</label>
+  <label title="Quietest sound that counts as a note. Yellow marker = threshold.">Mic <span id="level"><i></i><u></u></span><input id="sens" type="range" min="-90" max="-30" step="1" value="-62"></label>
+  <input id="seek" type="range" min="0" max="1" step="0.01" value="0">
+  <span id="stats"></span>
+</footer>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const BP_URL = 'https://esm.sh/@spotify/basic-pitch@1.0.1';
+const MODEL_URL = 'https://unpkg.com/@spotify/basic-pitch@1.0.1/model/model.json';
+const NAMES = ['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const noteName = p => NAMES[p % 12] + (Math.floor(p / 12) - 1);
+const isBlack = p => [1,3,6,8,10].includes(p % 12);
+const freq = p => 440 * 2 ** ((p - 69) / 12);
+const LEAD = 2;
+
+// ---------- state ----------
+let notes = [];            // {p, t, d, a, s?}  s: 'hit' | 'miss'
+let pos = -LEAD;           // playhead, song seconds
+let run = null;            // null | 'preview' | 'practice'
+let raw = null;            // model output {frames, onsets} of the last transcription
+let bp = null, model = null;
+let undo = [];
+let ac = null;
+const stats = { hit: 0, wrong: 0, miss: 0 };
+const flash = {};          // pitch -> {until, color}
+const songEnd = () => notes.reduce((m, n) => Math.max(m, n.t + n.d), 0);
+
+function status(text, progress) {
+  $('statusText').textContent = text;
+  $('prog').hidden = progress == null;
+  if (progress != null) $('prog').value = progress;
+}
+let msgTimer;
+function msg(text, cls = 'info', ms = 1500) {
+  const m = $('msg'); m.textContent = text; m.className = 'show ' + cls;
+  clearTimeout(msgTimer);
+  if (ms) msgTimer = setTimeout(() => m.className = '', ms);
+}
+function audioCtx() {
+  ac ??= new (window.AudioContext || window.webkitAudioContext)();
+  if (ac.state === 'suspended') ac.resume();
+  return ac;
+}
+
+function setNotes(ns, keepUndo) {
+  notes = ns.filter(n => n.d > 0).sort((a, b) => a.t - b.t || a.p - b.p);
+  if (!keepUndo) undo = [];
+  stopRun();
+  pos = Math.min(pos, songEnd());
+  layout();
+  refreshUI();
+}
+function refreshUI() {
+  const has = notes.length > 0, busy = recording || transcribing;
+  $('empty').style.display = has ? 'none' : '';
+  for (const id of ['bExport', 'bSave', 'bPreview', 'bPractice', 'bRestart']) $(id).disabled = !has || busy;
+  $('bRec').disabled = transcribing || !!run;
+  $('bFile').disabled = $('bImport').disabled = busy || !!run;
+  $('bUndo').disabled = !undo.length || !!run;
+  $('bTune').disabled = !raw;
+  if (!raw) $('tune').classList.remove('show');
+  $('bDel').disabled = !$('lib').value;
+  $('bPreview').textContent = run === 'preview' ? '■ Stop' : '▶ Preview';
+  $('bPractice').textContent = run === 'practice' ? '■ Stop' : 'Practice';
+  $('bRec').textContent = recording ? '■ Stop & transcribe' : '● Listen';
+  $('seek').max = Math.max(1, songEnd());
+  showStats();
+}
+function showStats() {
+  const tot = stats.hit + stats.wrong + stats.miss;
+  $('stats').innerHTML = tot || run === 'practice'
+    ? `<b class="ok">${stats.hit}</b> correct · <b class="bad">${stats.wrong}</b> wrong${stats.miss ? ` · <b class="bad">${stats.miss}</b> missed` : ''}${tot ? ` · ${Math.round(100 * stats.hit / tot)}%` : ''}`
+    : notes.length ? `${notes.length} notes` : '';
+}
+
+// ---------- capture & transcription ----------
+let recording = null, transcribing = false;
+$('bRec').onclick = async () => {
+  if (recording) { recording.rec.stop(); return; }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch (e) { status('Microphone unavailable: ' + e.message); return; }
+  const rec = new MediaRecorder(stream), chunks = [], t0 = performance.now();
+  rec.ondataavailable = e => chunks.push(e.data);
+  rec.onstop = async () => {
+    clearInterval(recording.timer);
+    stream.getTracks().forEach(t => t.stop());
+    recording = null;
+    transcribe(await new Blob(chunks, { type: rec.mimeType }).arrayBuffer());
+  };
+  rec.start();
+  recording = { rec, timer: setInterval(() => status(`Listening… ${((performance.now() - t0) / 1000).toFixed(0)} s — press Stop when the music is over.`), 250) };
+  refreshUI();
+};
+$('bFile').onclick = () => $('fAudio').click();
+$('fAudio').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  $('name').value = f.name.replace(/\.[^.]+$/, '');
+  transcribe(await f.arrayBuffer());
+};
+
+async function transcribe(buf) {
+  transcribing = true; refreshUI();
+  try {
+    status('Decoding audio…');
+    const audio = await new OfflineAudioContext(1, 22050, 22050).decodeAudioData(buf);
+    const mono = new Float32Array(audio.length);
+    for (let c = 0; c < audio.numberOfChannels; c++) {
+      const d = audio.getChannelData(c);
+      for (let i = 0; i < d.length; i++) mono[i] += d[i] / audio.numberOfChannels;
+    }
+    if (mono.length < 22050 / 2) throw new Error('recording is too short');
+    status('Loading transcription model (first time takes a moment)…');
+    bp ??= await import(BP_URL);
+    model ??= new bp.BasicPitch(MODEL_URL);
+    const frames = [], onsets = [];
+    await model.evaluateModel(mono, (f, o) => { frames.push(...f); onsets.push(...o); }, p => status('Transcribing…', p));
+    raw = { frames, onsets };
+    pos = -LEAD;
+    extract();
+    $('tune').classList.add('show');
+    status(notes.length
+      ? `Found ${notes.length} notes. Transcription of full mixes is approximate: tune it with the Clean-up sliders, click a note to delete it, and use Preview to check.`
+      : 'No notes found. Try lowering the thresholds in Clean-up, or record louder.');
+  } catch (e) {
+    console.error(e);
+    status('Transcription failed: ' + (e.message || e));
+  }
+  transcribing = false; refreshUI();
+}
+
+function extract() {
+  if (!raw) return;
+  const v = id => +$(id).value;
+  const lo = Math.min(v('tLo'), v('tHi')), hi = Math.max(v('tLo'), v('tHi'));
+  const ev = bp.outputToNotesPoly(raw.frames, raw.onsets, v('tOnset'), v('tFrame'), Math.max(1, Math.round(v('tLen') / 1000 * 22050 / 256)));
+  let ns = bp.noteFramesToTime(ev)
+    .map(e => ({ p: e.pitchMidi, t: e.startTimeSeconds, d: e.durationSeconds, a: e.amplitude }))
+    .filter(n => n.p >= lo && n.p <= hi);
+  const k = v('tPoly'), top = $('tTop').checked, kept = [];
+  ns.sort((a, b) => top ? b.p - a.p : b.a - a.a);
+  for (const n of ns) {
+    const e = n.t + Math.min(n.d, 0.12);
+    if (kept.filter(m => m.t < e && m.t + m.d > n.t).length < k) kept.push(n);
+  }
+  const t0 = Math.min(...kept.map(n => n.t));
+  for (const n of kept) n.t -= t0;
+  setNotes(kept);
+}
+for (const el of document.querySelectorAll('#tune input')) {
+  const out = el.parentElement.querySelector('output');
+  const show = () => { if (out) out.textContent = /tLo|tHi/.test(el.id) ? noteName(+el.value) : el.id === 'tLen' ? el.value + ' ms' : el.value; };
+  show();
+  el.oninput = show;
+  el.onchange = () => { extract(); status(`${notes.length} notes.`); };
+}
+$('bTune').onclick = () => $('tune').classList.toggle('show');
+
+// ---------- MIDI ----------
+function toMidi(ns) {
+  const TPS = 960, ev = [];
+  for (const n of ns) {
+    const vel = Math.max(30, Math.min(127, Math.round(40 + 87 * (n.a ?? 0.7))));
+    ev.push([Math.round(n.t * TPS), 1, 0x90, n.p, vel], [Math.max(Math.round(n.t * TPS) + 1, Math.round((n.t + n.d) * TPS)), 0, 0x80, n.p, 0]);
+  }
+  ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const vlq = v => { const b = [v & 127]; while (v >>= 7) b.unshift(v & 127 | 128); return b; };
+  const trk = [0, 0xff, 0x51, 3, 0x07, 0xa1, 0x20];
+  let last = 0;
+  for (const [tick, , st, p, vel] of ev) { trk.push(...vlq(tick - last), st, p, vel); last = tick; }
+  trk.push(0, 0xff, 0x2f, 0);
+  const u32 = v => [v >>> 24, v >> 16 & 255, v >> 8 & 255, v & 255];
+  return new Uint8Array([0x4d, 0x54, 0x68, 0x64, ...u32(6), 0, 0, 0, 1, 0x01, 0xe0, 0x4d, 0x54, 0x72, 0x6b, ...u32(trk.length), ...trk]);
+}
+function fromMidi(buf) {
+  const d = new DataView(buf); let o = 0;
+  const str = n => { let s = ''; while (n--) s += String.fromCharCode(d.getUint8(o++)); return s; };
+  if (str(4) !== 'MThd') throw new Error('not a MIDI file');
+  const hlen = d.getUint32(o); o += 4;
+  const ntr = d.getUint16(o + 2), div = d.getUint16(o + 4); o += hlen;
+  if (div & 0x8000) throw new Error('SMPTE-timed MIDI files are not supported');
+  const tempos = [], ev = [];
+  for (let tr = 0; tr < ntr && o < d.byteLength; tr++) {
+    const id = str(4), len = d.getUint32(o); o += 4;
+    const end = o + len;
+    if (id !== 'MTrk') { o = end; continue; }
+    let tick = 0, st = 0;
+    const vlq = () => { let v = 0, b; do { b = d.getUint8(o++); v = v << 7 | b & 127; } while (b & 128); return v; };
+    while (o < end) {
+      tick += vlq();
+      let b = d.getUint8(o);
+      if (b & 0x80) { st = b; o++; }
+      if (st === 0xff) {
+        const type = d.getUint8(o++), l = vlq();
+        if (type === 0x51) tempos.push([tick, d.getUint8(o) << 16 | d.getUint8(o + 1) << 8 | d.getUint8(o + 2)]);
+        o += l;
+      } else if (st === 0xf0 || st === 0xf7) o += vlq();
+      else {
+        const hi = st & 0xf0, a = d.getUint8(o++), v = hi === 0xc0 || hi === 0xd0 ? 0 : d.getUint8(o++);
+        if ((st & 0x0f) !== 9 && (hi === 0x90 || hi === 0x80)) ev.push([tick, hi === 0x90 && v > 0, a, v, tr << 4 | st & 15]);
+      }
+    }
+    o = end;
+  }
+  tempos.sort((a, b) => a[0] - b[0]);
+  const sec = tick => {
+    let t = 0, last = 0, us = 500000;
+    for (const [tt, u] of tempos) { if (tt >= tick) break; t += (tt - last) * us / div / 1e6; last = tt; us = u; }
+    return t + (tick - last) * us / div / 1e6;
+  };
+  ev.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const open = new Map(), out = [];
+  for (const [tick, on, p, v, ch] of ev) {
+    const key = ch * 128 + p, s = open.get(key);
+    if (s) { out.push({ p, t: sec(s[0]), d: Math.max(0.03, sec(tick) - sec(s[0])), a: s[1] / 127 }); open.delete(key); }
+    if (on) open.set(key, [tick, v]);
+  }
+  return out.filter(n => n.p >= 21 && n.p <= 108);
+}
+$('bImport').onclick = () => $('fMidi').click();
+$('fMidi').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const ns = fromMidi(await f.arrayBuffer());
+    if (!ns.length) throw new Error('no notes in file');
+    raw = null; pos = -LEAD;
+    $('name').value = f.name.replace(/\.[^.]+$/, '');
+    setNotes(ns);
+    status(`Loaded ${ns.length} notes from ${f.name}.`);
+  } catch (err) { status('MIDI import failed: ' + err.message); }
+};
+$('bExport').onclick = () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([toMidi(notes)], { type: 'audio/midi' }));
+  a.download = ($('name').value.trim() || 'song') + '.mid';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+// ---------- library ----------
+const loadLib = () => { try { return JSON.parse(localStorage.getItem('pianoTutorSongs')) || {}; } catch { return {}; } };
+function fillLib(sel = '') {
+  $('lib').innerHTML = '<option value="">Saved songs…</option>';
+  for (const k of Object.keys(loadLib()).sort()) $('lib').add(new Option(k, k, false, k === sel));
+  refreshUI();
+}
+$('bSave').onclick = () => {
+  const name = $('name').value.trim() || 'Untitled', lib = loadLib();
+  if (lib[name] && !confirm(`Overwrite saved song "${name}"?`)) return;
+  lib[name] = notes.map(n => [n.p, +n.t.toFixed(3), +n.d.toFixed(3), +(n.a ?? 0.7).toFixed(2)]);
+  try { localStorage.setItem('pianoTutorSongs', JSON.stringify(lib)); status(`Saved "${name}" in this browser.`); }
+  catch (e) { status('Could not save: ' + e.message); }
+  fillLib(name);
+};
+$('lib').onchange = () => {
+  const name = $('lib').value, s = loadLib()[name];
+  if (s) {
+    raw = null; pos = -LEAD;
+    $('name').value = name;
+    setNotes(s.map(([p, t, d, a]) => ({ p, t, d, a })));
+    status(`Loaded "${name}".`);
+  }
+  refreshUI();
+};
+$('bDel').onclick = () => {
+  const name = $('lib').value;
+  if (!name || !confirm(`Delete saved song "${name}"?`)) return;
+  const lib = loadLib(); delete lib[name];
+  localStorage.setItem('pianoTutorSongs', JSON.stringify(lib));
+  fillLib();
+};
+
+// ---------- microphone note detection ----------
+const mic = { stream: null, an: null, db: null, nm: new Float32Array(128), F: new Float32Array(128), via: new Uint8Array(128), hist: [], lastOnset: new Float64Array(128).fill(-9), pending: [], max: 0, thr: 0 };
+const HARM = [12, 19, 24, 28, 31, 34, 36];
+async function micStart() {
+  if (mic.stream) return;
+  mic.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  const ctx = audioCtx();
+  mic.an = ctx.createAnalyser();
+  mic.an.fftSize = 16384; mic.an.smoothingTimeConstant = 0; mic.an.minDecibels = -120;
+  mic.db = new Float32Array(mic.an.frequencyBinCount);
+  mic.src = ctx.createMediaStreamSource(mic.stream);
+  mic.src.connect(mic.an);
+  mic.hist = []; mic.pending = []; mic.lastOnset.fill(-9);
+}
+function micStop() {
+  mic.stream?.getTracks().forEach(t => t.stop());
+  mic.src?.disconnect();
+  mic.stream = mic.an = null;
+  $('level').firstElementChild.style.width = '0';
+}
+function detect(now) {
+  const { an, db, nm, F, via, lastOnset } = mic;
+  an.getFloatFrequencyData(db);
+  const binHz = ac.sampleRate / an.fftSize;
+  const peak = f => {
+    let m = -200;
+    for (let k = Math.round(f * 0.975 / binHz), e = Math.round(f * 1.025 / binHz); k <= e; k++) if (db[k] > m) m = db[k];
+    return 10 ** (m / 20);
+  };
+  // F: level at each pitch's fundamental. Low notes have weak fundamentals, so they may also be recognised by their octave (via).
+  let max = 0;
+  for (let n = 19; n <= 122; n++) F[n] = peak(freq(n));
+  const isPeak = k => F[k] >= F[k - 1] && F[k] >= F[k + 1] && (k >= 40 || (F[k] >= F[k - 2] && F[k] >= F[k + 2]));
+  for (let n = 21; n <= 108; n++) {
+    const a = isPeak(n) ? F[n] : 0, b = n < 48 && isPeak(n + 12) ? 0.7 * F[n + 12] : 0;
+    nm[n] = Math.max(a, b); via[n] = b > a;
+    if (nm[n] > max) max = nm[n];
+  }
+  const floorDb = +$('sens').value;
+  const thr = Math.max(10 ** (floorDb / 20), 0.1 * max);
+  mic.max = max; mic.thr = thr;
+  const pct = d => Math.max(0, Math.min(100, (d + 100) / 80 * 100));
+  $('level').firstElementChild.style.width = pct(20 * Math.log10(max || 1e-9)) + '%';
+  $('level').lastElementChild.style.left = pct(floorDb) + '%';
+  const old = mic.hist;
+  for (let n = 21; n <= 108; n++) {
+    const v = nm[n];
+    if (v < thr) continue;
+    if (now - lastOnset[n] < 0.25 || !old.length) continue;
+    let mn = Infinity;
+    for (const h of old) if (h[n] < mn) mn = h[n];
+    if (v > 2 * mn) { lastOnset[n] = now; mic.pending.push({ n, at: now, pos: pos - 0.1 * speed() }); }
+  }
+  old.push(nm.slice());
+  if (old.length > 7) old.shift();
+  const ready = [];
+  while (mic.pending.length && now - mic.pending[0].at >= 0.06) ready.push(mic.pending.shift());
+  if (run === 'practice') for (const o of ready.filter(o => !tryHit(o, now))) tryWrong(o, now);
+}
+const isActive = n => n >= 21 && mic.nm[n] >= mic.thr;
+// is pitch n plausibly an overtone of a lower note that was struck around time t?
+function overtoneOf(n, t, offs = HARM, win = 0.6) {
+  for (const o of offs) {
+    const m = n - o;
+    if (m < 21) break;
+    if (mic.via[m] && t - prac.hitAt[m] > 0.7) continue;
+    const dt = t - mic.lastOnset[m];
+    if (Math.abs(dt) < 0.15 || (dt > 0 && dt < win && isActive(m))) return m;
+  }
+  return 0;
+}
+
+// ---------- practice ----------
+const speed = () => +$('speed').value;
+const prac = { kind: 'wait', notes: [], steps: [], step: 0, missIdx: 0, waiting: false, hitAt: new Float64Array(128).fill(-9) };
+function startPractice() {
+  prac.kind = $('mode').value;
+  if (pos >= songEnd() - 0.05) pos = -LEAD;
+  const from = Math.max(pos, 0) - 0.01;
+  for (const n of notes) delete n.s;
+  prac.notes = notes.filter(n => n.t >= from);
+  if (!prac.notes.length) return;
+  prac.steps = [];
+  for (const n of prac.notes) {
+    const st = prac.steps.at(-1);
+    if (st && n.t - st.t < 0.06) st.notes.push(n); else prac.steps.push({ t: n.t, notes: [n] });
+  }
+  prac.step = prac.missIdx = 0; prac.waiting = false; prac.hitAt.fill(-9);
+  stats.hit = stats.wrong = stats.miss = 0;
+  pos = Math.min(pos, prac.notes[0].t - LEAD);
+  run = 'practice';
+  status(prac.kind === 'wait' ? 'Practice: the roll waits until you play the right notes.' : 'Practice: play along in time.');
+}
+const hitWindow = () => Math.max(0.15, 0.35 * speed());
+function targets(at) {
+  if (prac.kind === 'wait') {
+    const st = prac.steps[prac.step];
+    return st && at >= st.t - Math.max(0.3, 0.6 * speed()) ? st.notes.filter(n => !n.s) : [];
+  }
+  const w = hitWindow();
+  return prac.notes.filter(n => !n.s && Math.abs(n.t - at) <= w);
+}
+function tryHit({ n, at, pos: at_pos }, now) {
+  const tg = targets(prac.kind === 'wait' ? pos : at_pos);
+  const lenient = $('lenient').checked;
+  let best = null;
+  for (const x of tg) if ((lenient ? (x.p - n) % 12 === 0 : x.p === n) && (!best || Math.abs(x.t - at_pos) < Math.abs(best.t - at_pos))) best = x;
+  if (!best) return false;
+  // an expected note that is really just the overtone of a wrong lower note doesn't count
+  const m = lenient ? 0 : overtoneOf(n, at, [12, 19, 24, 28], 0);
+  if (m && mic.nm[m] > mic.nm[n] && !tg.some(x => x.p === m) && now - prac.hitAt[m] > 0.3) return false;
+  best.s = 'hit'; stats.hit++;
+  prac.hitAt[n] = now;
+  flash[best.p] = { until: now + 0.35, color: '#3ddc84' };
+  if (prac.kind === 'wait') {
+    const st = prac.steps[prac.step];
+    if (st.notes.every(x => x.s)) { prac.step++; prac.waiting = false; $('msg').className = ''; }
+  }
+  showStats();
+  return true;
+}
+function tryWrong({ n, at, pos: at_pos }, now) {
+  const tg = targets(prac.kind === 'wait' ? pos : at_pos);
+  if (!tg.length && (prac.kind === 'wait' || at_pos < prac.notes[0].t - hitWindow())) return;
+  if (mic.via[n] || mic.nm[n] < 0.25 * mic.max || overtoneOf(n, at)) return;
+  // low notes are too close together to tell a just-hit note from its neighbours
+  if (n < 48 && (n < 40 ? [-2, -1, 1, 2] : [-1, 1]).some(o => now - prac.hitAt[n + o] < 0.4)) return;
+  stats.wrong++;
+  flash[n] = { until: now + 0.5, color: '#ff5566' };
+  const exp = [...new Set(tg.map(x => noteName(x.p)))].join(' + ');
+  msg(`Wrong note: ${noteName(n)}` + (exp ? ` — expected ${exp}` : ''), 'bad', 1800);
+  showStats();
+}
+function updatePractice(dt) {
+  let np = pos + dt * speed();
+  if (prac.kind === 'wait') {
+    const st = prac.steps[prac.step];
+    if (st && np >= st.t) {
+      np = st.t;
+      if (!prac.waiting) { prac.waiting = true; prac.waitSince = performance.now(); }
+      else if (performance.now() - prac.waitSince > 1500 && !$('msg').classList.contains('show'))
+        msg('Play ' + st.notes.filter(n => !n.s).map(n => noteName(n.p)).join(' + '), 'info', 1200);
+    }
+  } else {
+    const w = hitWindow();
+    for (; prac.missIdx < prac.notes.length && prac.notes[prac.missIdx].t < np - w; prac.missIdx++) {
+      const n = prac.notes[prac.missIdx];
+      if (!n.s) { n.s = 'miss'; stats.miss++; showStats(); }
+    }
+  }
+  pos = np;
+  if (pos > songEnd() + 0.8) {
+    const tot = stats.hit + stats.wrong + stats.miss;
+    stopRun();
+    msg(`Finished — ${Math.round(100 * stats.hit / Math.max(1, tot))}% (${stats.hit} correct, ${stats.wrong} wrong${stats.miss ? `, ${stats.miss} missed` : ''})`, 'ok', 6000);
+  }
+}
+
+// ---------- preview synth ----------
+function beep(p, dur, vel = 0.7) {
+  const ctx = audioCtx(), t = ctx.currentTime, o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = 'triangle'; o.frequency.value = freq(p);
+  dur = Math.max(0.12, Math.min(dur, 4));
+  g.gain.setValueAtTime(0, t);
+  g.gain.linearRampToValueAtTime(0.25 * vel, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.08 * vel, t + dur);
+  g.gain.linearRampToValueAtTime(0, t + dur + 0.08);
+  o.connect(g).connect(ctx.destination);
+  o.start(t); o.stop(t + dur + 0.1);
+}
+function updatePreview(dt) {
+  const np = pos + dt * speed();
+  for (const n of notes) {
+    if (n.t > np) break;
+    if (n.t > pos) { beep(n.p, n.d / speed(), 0.4 + 0.6 * (n.a ?? 0.7)); flash[n.p] = { until: performance.now() / 1000 + Math.min(n.d / speed(), 0.4), color: '#4ea1ff' }; }
+  }
+  pos = np;
+  if (pos > songEnd() + 0.3) stopRun();
+}
+function stopRun() {
+  if (run === 'practice') micStop();
+  run = null;
+  refreshUI();
+}
+$('bPreview').onclick = () => {
+  if (run) return stopRun();
+  if (pos >= songEnd() - 0.05) pos = -0.5;
+  for (const n of notes) delete n.s;
+  audioCtx(); run = 'preview'; refreshUI();
+};
+$('bPractice').onclick = async () => {
+  if (run) return stopRun();
+  try { await micStart(); } catch (e) { status('Microphone unavailable: ' + e.message); return; }
+  startPractice();
+  if (!run) micStop();
+  refreshUI();
+};
+$('bRestart').onclick = () => { stopRun(); pos = -LEAD; for (const n of notes) delete n.s; };
+$('seek').oninput = () => { if (run === 'practice') stopRun(); pos = +$('seek').value; };
+$('bUndo').onclick = () => { const n = undo.pop(); if (n) setNotes([...notes, n], true); };
+for (const id of ['speed']) { const el = $(id), o = el.parentElement.querySelector('output'); (el.oninput = () => o.textContent = (+el.value).toFixed(2) + '×')(); }
+
+// ---------- drawing ----------
+const cv = $('cv'), g = cv.getContext('2d');
+let W = 0, H = 0, keyH = 100, lo = 48, hi = 84, keys = {};
+function layout() {
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  W = r.width; H = r.height;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  lo = 48; hi = 84;
+  if (notes.length) {
+    lo = Math.min(...notes.map(n => n.p)) - 2; hi = Math.max(...notes.map(n => n.p)) + 2;
+    while (hi - lo < 36) { lo--; hi++; }
+    lo = Math.max(21, lo); hi = Math.min(108, hi);
+  }
+  if (isBlack(lo)) lo--;
+  if (isBlack(hi)) hi++;
+  let nw = 0;
+  for (let p = lo; p <= hi; p++) if (!isBlack(p)) nw++;
+  const ww = W / nw;
+  keyH = Math.min(120, Math.max(60, ww * 4.5), H * 0.3);
+  keys = {};
+  for (let p = lo, i = 0; p <= hi; p++) {
+    if (isBlack(p)) keys[p] = { x: i * ww - ww * 0.3, w: ww * 0.6, black: true };
+    else keys[p] = { x: i++ * ww, w: ww };
+  }
+}
+new ResizeObserver(layout).observe(cv);
+const pps = () => +$('zoom').value;
+const yOf = t => H - keyH - (t - pos) * pps();
+
+function draw(now) {
+  g.fillStyle = '#12141a'; g.fillRect(0, 0, W, H);
+  const rollH = H - keyH;
+  for (let p = lo; p <= hi; p++) {
+    const k = keys[p];
+    if (k.black) { g.fillStyle = '#171a22'; g.fillRect(k.x, 0, k.w, rollH); }
+    else if (p % 12 === 0) { g.fillStyle = '#2c3040'; g.fillRect(k.x, 0, 1, rollH); }
+  }
+  g.fillStyle = '#20232e';
+  for (let s = Math.ceil(pos), e = pos + rollH / pps(); s < e; s++) if (s >= 0) g.fillRect(0, yOf(s), W, 1);
+  const tmin = pos - 0.5, tmax = pos + rollH / pps();
+  const cur = run === 'practice' && prac.kind === 'wait' ? prac.steps[prac.step] : null;
+  for (const n of notes) {
+    if (n.t > tmax) break;
+    if (n.t + n.d < tmin) continue;
+    const k = keys[n.p];
+    if (!k) continue;
+    const y1 = yOf(n.t), y0 = Math.min(yOf(n.t + n.d), y1 - 4);
+    const x = k.black ? k.x : k.x + k.w * 0.12, w = k.black ? k.w : k.w * 0.76;
+    g.fillStyle = n.s === 'hit' ? '#3ddc84' : n.s === 'miss' ? '#ff5566' : k.black ? '#2f7fd6' : '#4ea1ff';
+    g.globalAlpha = n.s ? 0.8 : 0.55 + 0.45 * Math.min(1, n.a ?? 0.7);
+    g.beginPath(); g.roundRect(x, y0, w, Math.min(y1, rollH) - y0, 3); g.fill();
+    g.globalAlpha = 1;
+    if (cur && !n.s && cur.notes.includes(n)) { g.strokeStyle = '#ffcc44'; g.lineWidth = 2; g.stroke(); }
+    if (w > 16 && y1 - y0 > 13 && y1 <= rollH + 2) { g.fillStyle = '#04121f'; g.font = '10px system-ui'; g.textAlign = 'center'; g.fillText(NAMES[n.p % 12], x + w / 2, y1 - 4); }
+  }
+  // keyboard
+  const expect = new Set();
+  if (cur && pos >= cur.t - 0.3) for (const n of cur.notes) if (!n.s) expect.add(n.p);
+  const keyFill = (p, base) => {
+    const f = flash[p];
+    if (f && f.until > now) return f.color;
+    return expect.has(p) ? '#ffcc44' : base;
+  };
+  for (let pass = 0; pass < 2; pass++) for (let p = lo; p <= hi; p++) {
+    const k = keys[p];
+    if (!!k.black !== !!pass) continue;
+    g.fillStyle = keyFill(p, pass ? '#15171d' : '#eceef3');
+    if (pass) g.fillRect(k.x, rollH, k.w, keyH * 0.62);
+    else {
+      g.fillRect(k.x + 0.5, rollH, k.w - 1, keyH);
+      if (p % 12 === 0 && k.w > 14) { g.fillStyle = '#8b90a3'; g.font = '10px system-ui'; g.textAlign = 'center'; g.fillText(noteName(p), k.x + k.w / 2, H - 5); }
+    }
+  }
+  g.fillStyle = run === 'practice' && prac.waiting ? '#ffcc44' : '#4ea1ff';
+  g.fillRect(0, rollH - 2, W, 2);
+}
+
+function pick(e) {
+  const r = cv.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
+  if (y > H - keyH) return null;
+  const t = pos + (H - keyH - y) / pps();
+  let found = null;
+  for (const n of notes) {
+    const k = keys[n.p];
+    if (!k || x < k.x || x > k.x + k.w || t < n.t - 2 / pps() || t > n.t + Math.max(n.d, 6 / pps())) continue;
+    if (!found || (k.black && !keys[found.p].black)) found = n;
+  }
+  return found;
+}
+cv.onmousemove = e => { cv.style.cursor = !run && pick(e) ? 'pointer' : 'default'; };
+cv.onclick = e => {
+  if (run) return;
+  const n = pick(e);
+  if (!n) return;
+  undo.push(n);
+  setNotes(notes.filter(x => x !== n), true);
+  status(`Deleted ${noteName(n.p)}. ${notes.length} notes left.`);
+};
+cv.addEventListener('wheel', e => {
+  e.preventDefault();
+  if (run === 'practice') return;
+  pos = Math.max(-LEAD, Math.min(songEnd(), pos - e.deltaY / pps()));
+}, { passive: false });
+addEventListener('keydown', e => {
+  if (e.code !== 'Space' || /INPUT|SELECT|BUTTON/.test(e.target.tagName) && e.target.type !== 'range') return;
+  e.preventDefault();
+  if (!$('bPractice').disabled) $('bPractice').click();
+});
+
+let lastTs = performance.now();
+function frame(ts) {
+  const dt = Math.min(0.1, (ts - lastTs) / 1000), now = ts / 1000;
+  lastTs = ts;
+  if (mic.an) detect(now);
+  if (run === 'practice') updatePractice(dt);
+  else if (run === 'preview') updatePreview(dt);
+  if (document.activeElement !== $('seek')) $('seek').value = Math.max(0, pos);
+  draw(now);
+  requestAnimationFrame(frame);
+}
+layout(); fillLib(); requestAnimationFrame(frame);
+
+window.pianoTutor = { get notes() { return notes; }, get pos() { return pos; }, get run() { return run; }, stats, setNotes, toMidi, fromMidi };
+</script>
+</body>
+</html>
