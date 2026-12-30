@@ -63,12 +63,14 @@
   </div>
 </header>
 <div id="tune">
-  <label title="Higher = fewer, more confident notes">Note threshold <input id="tFrame" type="range" min="0.1" max="0.9" step="0.05" value="0.4"><output></output></label>
-  <label title="Higher = fewer note starts">Onset threshold <input id="tOnset" type="range" min="0.1" max="0.95" step="0.05" value="0.5"><output></output></label>
-  <label>Min length <input id="tLen" type="range" min="30" max="400" step="10" value="110"><output></output></label>
-  <label title="Limit how many notes may sound at once">Max notes at once <input id="tPoly" type="range" min="1" max="10" step="1" value="4"><output></output></label>
+  <label title="How clear a note's attack must be. Higher = fewer notes">Onset threshold <input id="tOnset" type="range" min="0.2" max="0.9" step="0.05" value="0.5"><output></output></label>
+  <label title="How strongly a note must sound after its attack. Higher = fewer, more confident notes">Note threshold <input id="tFrame" type="range" min="0.1" max="0.6" step="0.05" value="0.25"><output></output></label>
+  <label title="Attack needed to repeat a note that is still sounding. Higher = fewer repeated notes">Repeat threshold <input id="tRestrike" type="range" min="0.5" max="1" step="0.05" value="0.75"><output></output></label>
+  <label>Min length <input id="tLen" type="range" min="20" max="400" step="10" value="50"><output></output></label>
+  <label title="Limit how many notes may sound at once">Max notes at once <input id="tPoly" type="range" min="1" max="10" step="1" value="8"><output></output></label>
   <label>Lowest <input id="tLo" type="range" min="21" max="108" step="1" value="36"><output></output></label>
   <label>Highest <input id="tHi" type="range" min="21" max="108" step="1" value="96"><output></output></label>
+  <label title="Drop weak notes that sit an octave above a note starting at the same time"><input id="tGhost" type="checkbox" checked> Remove overtones</label>
   <label title="When limiting simultaneous notes, keep the highest (melody) instead of the loudest"><input id="tTop" type="checkbox"> Prefer melody (highest)</label>
   <span style="color:var(--dim)">Changing these re-extracts notes and discards manual deletions.</span>
 </div>
@@ -219,13 +221,38 @@ async function transcribe(buf) {
   transcribing = false; refreshUI();
 }
 
+// Turns the model's per-frame note/onset probabilities into notes. A note starts at a peak of the onset
+// probability; a pitch that is already sounding needs a much stronger onset to count as struck again, which
+// stops sustained notes from being chopped into repeats.
+function findNotes(frames, onsets, { onsetT, frameT, restrikeT, minLen, ghosts }) {
+  const T = frames.length, fps = 22050 / 256, out = [];
+  const mean = (k, a, b) => { let s = 0; for (let i = a; i < b; i++) s += frames[i][k]; return b > a ? s / (b - a) : 0; };
+  for (let k = 0; k < 88; k++) {
+    const starts = [];
+    for (let i = 2; i < T - 2; i++) {
+      const o = onsets[i][k];
+      if (o < onsetT || o < onsets[i - 2][k] || o < onsets[i - 1][k] || o < onsets[i + 1][k] || o < onsets[i + 2][k]) continue;
+      const pre = mean(k, Math.max(0, i - 8), Math.max(1, i - 2)), post = mean(k, i + 1, Math.min(T, i + 9));
+      if (pre < 0.25 ? post < frameT : o < restrikeT) continue;
+      if (starts.length && (i - starts.at(-1)) / fps < 0.15) continue;
+      starts.push(i);
+    }
+    starts.forEach((i, j) => {
+      const next = starts[j + 1] ?? T;
+      let e = i + 1, miss = 0;
+      for (; e < next && miss < 11; e++) miss = frames[e][k] < frameT ? miss + 1 : 0;
+      e -= miss;
+      if ((e - i) / fps >= minLen) out.push({ p: k + 21, t: i / fps, d: (e - i) / fps, a: mean(k, i, e) });
+    });
+  }
+  // a weak note exactly an octave (or 12th / two octaves) above another that starts with it is usually just its overtone
+  return ghosts ? out.filter(n => n.a >= 0.34 || !out.some(m => [12, 19, 24].includes(n.p - m.p) && Math.abs(m.t - n.t) <= 0.06)) : out;
+}
 function extract() {
   if (!raw) return;
   const v = id => +$(id).value;
   const lo = Math.min(v('tLo'), v('tHi')), hi = Math.max(v('tLo'), v('tHi'));
-  const ev = bp.outputToNotesPoly(raw.frames, raw.onsets, v('tOnset'), v('tFrame'), Math.max(1, Math.round(v('tLen') / 1000 * 22050 / 256)));
-  let ns = bp.noteFramesToTime(ev)
-    .map(e => ({ p: e.pitchMidi, t: e.startTimeSeconds, d: e.durationSeconds, a: e.amplitude }))
+  const ns = findNotes(raw.frames, raw.onsets, { onsetT: v('tOnset'), frameT: v('tFrame'), restrikeT: v('tRestrike'), minLen: v('tLen') / 1000, ghosts: $('tGhost').checked })
     .filter(n => n.p >= lo && n.p <= hi);
   const k = v('tPoly'), top = $('tTop').checked, kept = [];
   ns.sort((a, b) => top ? b.p - a.p : b.a - a.a);
@@ -686,7 +713,7 @@ function frame(ts) {
 }
 layout(); fillLib(); requestAnimationFrame(frame);
 
-window.pianoTutor = { get notes() { return notes; }, get pos() { return pos; }, get run() { return run; }, stats, setNotes, toMidi, fromMidi };
+window.pianoTutor = { get raw() { return raw; }, get notes() { return notes; }, get pos() { return pos; }, get run() { return run; }, stats, setNotes, toMidi, fromMidi };
 </script>
 </body>
 </html>
